@@ -6,7 +6,7 @@
     },
     "git": {
       "command": "uvx",
-      "args": ["mcp-server-git"]
+      "args": ["mcp-server-git", "--repository", "${WORKSPACE_DIR}"]
     }
   }
 }
