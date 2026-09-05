@@ -2,7 +2,11 @@
 
 from types import SimpleNamespace
 
-from mcp_client import _content_to_text, _mcp_tool_to_anthropic
+from mcp_client import _content_to_text, _exposed_name, _mcp_tool_to_anthropic
+
+
+def test_exposed_name_namespaces_by_server():
+    assert _exposed_name("filesystem", "write_file") == "mcp__filesystem__write_file"
 
 
 def test_mcp_tool_to_anthropic_maps_fields():
@@ -12,11 +16,11 @@ def test_mcp_tool_to_anthropic_maps_fields():
         input_schema={"type": "object", "properties": {"path": {"type": "string"}}},
     )
 
-    result = _mcp_tool_to_anthropic(tool)
+    result = _mcp_tool_to_anthropic(tool, "mcp__filesystem__write_file", "filesystem")
 
     assert result == {
-        "name": "write_file",
-        "description": "Write a file to disk",
+        "name": "mcp__filesystem__write_file",
+        "description": "Write a file to disk (MCP server: filesystem)",
         "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}},
     }
 
@@ -24,9 +28,13 @@ def test_mcp_tool_to_anthropic_maps_fields():
 def test_mcp_tool_to_anthropic_handles_missing_description():
     tool = SimpleNamespace(name="noop", description=None, input_schema={})
 
-    result = _mcp_tool_to_anthropic(tool)
+    result = _mcp_tool_to_anthropic(tool, "mcp__git__noop", "git")
 
-    assert result["description"] == ""
+    assert result["description"] == "(MCP server: git)"
+
+
+def test_two_servers_with_same_tool_name_get_distinct_exposed_names():
+    assert _exposed_name("git", "git_commit") != _exposed_name("git-test", "git_commit")
 
 
 def test_content_to_text_joins_text_blocks():

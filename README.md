@@ -82,7 +82,7 @@ Servers are declared the same way Claude Desktop does it:
     },
     "git": {
       "command": "uvx",
-      "args": ["mcp-server-git"]
+      "args": ["mcp-server-git", "--repository", "${WORKSPACE_DIR}"]
     }
   }
 }
@@ -99,9 +99,11 @@ To add a new server (your own, a classmate's, or a remote one), add a new entry 
 - `${WORKSPACE_DIR}` → `<project_root>/workspace` (the sandboxed directory used for the filesystem/git demo)
 - `${PROJECT_ROOT}` → the repository root
 
+Every tool the host discovers is exposed to Claude as `mcp__<server>__<tool>` (e.g. `mcp__git__git_commit`) — the same namespacing convention Claude Code itself uses. This means two servers can safely expose identically-named tools (e.g. two `mcp-server-git` instances pointed at different repositories) without colliding, since the Anthropic API requires every tool name to be unique. This also shows up in the console/JSONL logs, which record the server and the tool's original (non-namespaced) name.
+
 ## Demo scenario: Filesystem + Git MCP servers
 
-The `workspace/` directory is the sandbox: it's the only path exposed to the Filesystem MCP server, and the host automatically runs `git init` inside it on first launch (the official `mcp-server-git` has no `git_init` tool — every one of its tools requires an already-existing repository, so this one-time bootstrap plays the same role as creating the directory itself).
+The `workspace/` directory is the sandbox: it's the only path the Filesystem MCP server is allowed to touch, and the only repository the Git MCP server is allowed to operate on (`--repository` above; without it, `mcp-server-git` places no restriction on `repo_path` at all). The host also automatically runs `git init` inside `workspace/` on first launch — the official `mcp-server-git` has no `git_init` tool, every one of its tools requires an already-existing repository, so this one-time bootstrap plays the same role as creating the directory itself.
 
 With the chatbot running, try:
 
