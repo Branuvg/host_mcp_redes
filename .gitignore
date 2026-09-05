@@ -221,3 +221,5 @@ __marimo__/
 logs/*.jsonl
 workspace/*
 !workspace/.gitkeep
+
+instructions
