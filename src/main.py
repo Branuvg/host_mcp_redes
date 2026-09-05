@@ -7,12 +7,18 @@ tools to Claude, and runs a simple read-eval-print loop in the terminal.
 from __future__ import annotations
 
 import asyncio
+import sys
 
 from config import load_config
 from llm_client import LLMClient
 from mcp_client import MCPClientManager
 
 EXIT_COMMANDS = {"exit", "quit", "salir"}
+
+# Claude's replies may contain characters (emoji, accented text) outside the
+# legacy code page some terminals default to on Windows (e.g. cp1252).
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 
 async def main() -> None:
