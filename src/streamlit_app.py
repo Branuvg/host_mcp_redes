@@ -71,16 +71,25 @@ class Host:
     llm: LLMClient
     model: str
     server_tool_counts: dict[str, int] = field(default_factory=dict)
+    connection_errors: dict[str, str] = field(default_factory=dict)
 
 
 @st.cache_resource(show_spinner="Connecting to MCP servers...")
 def get_host() -> Host:
-    """Build the shared MCP+LLM stack once for the life of the Streamlit process."""
+    """Build the shared MCP+LLM stack once for the life of the Streamlit process.
+
+    A server that fails to connect (e.g. a remote server whose proxy isn't
+    running) does not stop this from succeeding — `connect_all` skips it and
+    reports it in `connection_errors` instead of raising, so the rest of the
+    chatbot (and every server that did connect) stays usable. Only a failure
+    that leaves the host with no usable LLM client at all (e.g. a missing
+    `ANTHROPIC_API_KEY`) should reach the caller as an exception.
+    """
     config = load_config()
     background = _BackgroundLoop()
 
     manager = MCPClientManager()
-    background.run(manager.connect_all(config.mcp_servers))
+    connection_errors = background.run(manager.connect_all(config.mcp_servers))
 
     llm = LLMClient(
         api_key=config.api_key,
@@ -95,6 +104,7 @@ def get_host() -> Host:
         llm=llm,
         model=config.model,
         server_tool_counts=manager.get_server_tool_counts(),
+        connection_errors=connection_errors,
     )
 
 
@@ -124,6 +134,18 @@ def render_sidebar(host: Host) -> None:
     st.sidebar.markdown("### Connected servers")
     for server_name, tool_count in host.server_tool_counts.items():
         st.sidebar.markdown(f"🟢 **{server_name}** — {tool_count} tools")
+
+    if host.connection_errors:
+        st.sidebar.markdown("### Unavailable servers")
+        for server_name, message in host.connection_errors.items():
+            st.sidebar.markdown(f"🔴 **{server_name}**")
+            with st.sidebar.expander("Why?"):
+                st.code(message, language=None)
+        st.sidebar.caption(
+            "These failed to connect at startup and won't be usable this "
+            "session, but everything else still works. Restart the app after "
+            "fixing the cause (e.g. start a missing proxy) to retry."
+        )
 
     st.sidebar.markdown("### Model")
     st.sidebar.code(host.model, language=None)
