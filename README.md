@@ -23,6 +23,7 @@ No JSON-RPC is implemented by hand: all MCP wire communication goes through the 
 - A readable console log plus a structured `logs/mcp_interactions.jsonl` file for every MCP request/response.
 - Config-driven MCP server connections (`mcp_config.json`): adding a server never requires touching Python code.
 - Integration with the official **Filesystem MCP server** and **Git MCP server**, demonstrated by a scenario where Claude creates a README file and commits it to a Git repository using only MCP tools.
+- A **Streamlit web UI** (`src/streamlit_app.py`) as an alternative front-end to the console loop — same host, same MCP connections, chat bubbles in a browser instead of a terminal prompt.
 
 ## Prerequisites
 
@@ -70,6 +71,75 @@ You: _
 ```
 
 Type `exit`, `quit`, `salir`, or press Ctrl+C/Ctrl+D to end the session.
+
+## Web UI (Streamlit)
+
+The same host is also available as a browser chat interface, built with
+[Streamlit](https://streamlit.io/):
+
+```bash
+uv run streamlit run src/streamlit_app.py
+```
+
+This opens `http://localhost:8501` in your browser. It reuses the exact same
+`config`/`mcp_client`/`llm_client` code as the console app — the MCP servers
+are connected once (via `mcp_config.json`, same as the console) and kept
+alive for the life of the Streamlit process, so every message you send reuses
+the same connections instead of respawning server subprocesses.
+
+**Port note**: Streamlit defaults to port **8501**. The remote MCP server's
+Cloud Run proxy (see below) defaults to port **8080**. These never collide —
+if you ever need to change either one, pass `--server.port <port>` to
+`streamlit run`, or `--port <port>` to `gcloud run services proxy`.
+
+### What the UI shows
+
+- **Chat area**: your messages and Claude's replies as chat bubbles
+  (`st.chat_message`), exactly like the console conversation.
+- **Tool call transparency**: any turn where Claude used a tool gets a
+  collapsed "🔧 N tool call(s)" expander under the reply — server, tool name,
+  arguments, and result, colored ✅/❌ by success. Collapsed by default so the
+  conversation stays the focus, one click away for anyone verifying what
+  actually ran. This is the same MCP interaction log the project requires,
+  made visible in the UI itself instead of only the terminal/JSONL file
+  (both still work exactly as before — the Streamlit process's own terminal
+  still prints the console log, and `logs/mcp_interactions.jsonl` still gets
+  every entry).
+- **Sidebar**: which MCP servers are connected and how many tools each
+  exposes (situational awareness — you can tell at a glance if, say, the
+  remote server's proxy isn't running), the active model, and a "Clear
+  conversation" button that resets both the visible chat and Claude's actual
+  memory of the conversation.
+- **Errors surfaced, not crashed**: if a server fails to connect (e.g. the
+  Cloud Run proxy isn't running, or `ANTHROPIC_API_KEY` is missing), the UI
+  shows a clear message instead of a raw traceback.
+
+### HCI design rationale
+
+The theme (`.streamlit/config.toml`) is a deliberate, non-default choice, not
+Streamlit's stock light theme:
+
+- **Dark base** (`#0E1117` background, `#E6E6E6` off-white text): this is a
+  text- and log-heavy interface used in extended back-and-forth sessions —
+  a dark, softened-contrast palette (not pure white-on-black) reduces eye
+  strain over a plain white background, while staying well above WCAG AA
+  contrast for body text.
+- **A single accent color** (`#6C63FF`, indigo) reserved for interactive
+  elements only — buttons, the active chat input, links. Restricting the
+  accent to actionable elements keeps it a clear affordance signal instead of
+  decoration competing for attention.
+- **Redundant coding for status**, not color alone: tool-call success/failure
+  is shown as ✅/❌ icons plus text, and server connection status as a colored
+  dot plus the server name and tool count as text — so meaning doesn't
+  depend on distinguishing color alone (helps colorblind users, and is one of
+  the accessibility points HCI courses cover under color psychology/use).
+- **Progressive disclosure**: tool-call detail is collapsed by default
+  (Nielsen's minimalist design heuristic) rather than inlined into every
+  reply, so the primary conversation isn't cluttered by JSON payloads most
+  turns don't need to show.
+- **Visibility of system status**: the sidebar's server list and a
+  `st.spinner("Thinking...")` while waiting on Claude keep the user oriented
+  about what the system is doing, instead of a silent, ambiguous pause.
 
 ## Configuring MCP servers (`mcp_config.json`)
 
@@ -166,14 +236,17 @@ console/JSONL logs exactly like any other MCP server call.
 ```
 host_mcp_redes/
 ├── src/
-│   ├── main.py          # entry point: console chat loop
-│   ├── llm_client.py    # Anthropic API wrapper (messages, tool_use, tool_result)
-│   ├── mcp_client.py     # MCP server connections, tool discovery, tool invocation
-│   ├── config.py         # .env / mcp_config.json loading
-│   └── logger.py         # console + JSONL logging
+│   ├── main.py            # entry point: console chat loop
+│   ├── streamlit_app.py   # entry point: Streamlit web chat UI
+│   ├── llm_client.py      # Anthropic API wrapper (messages, tool_use, tool_result)
+│   ├── mcp_client.py      # MCP server connections, tool discovery, tool invocation
+│   ├── config.py          # .env / mcp_config.json loading
+│   └── logger.py          # console + JSONL logging
 ├── tests/                 # pytest unit tests for the pure-logic pieces
 ├── logs/                  # mcp_interactions.jsonl (generated, gitignored)
 ├── workspace/             # sandbox dir for the filesystem/git demo (gitignored)
+├── .streamlit/
+│   └── config.toml        # Streamlit theme (see "HCI design rationale")
 ├── mcp_config.json        # declares which MCP servers to launch
 ├── .env.example           # template for ANTHROPIC_API_KEY
 └── pyproject.toml         # dependencies, managed with uv
@@ -190,3 +263,4 @@ uv run pytest
 - Item 5 of the project (a non-trivial custom local MCP server, `mcp_f1_strategy`) lives in a separate repository and is wired in here purely by an entry in `mcp_config.json` — no host code changes needed, since it uses the same `stdio` transport as the official servers.
 - Classmates' MCP servers (project part 6) are added the same way, as more `stdio` entries.
 - The remote MCP server (part 7, `remote_mcp_convertion`) uses the `streamable-http` transport instead, which required adding transport branching to `mcp_client.py` (see "Configuring MCP servers" above) — `stdio`-only assumptions don't carry over to a server that isn't a local subprocess.
+- The Streamlit UI shares one MCP/Claude connection across every browser tab that opens it (`st.cache_resource`), including one shared conversation history. That's intentional for a single-user local tool run by one person — it is not a multi-tenant deployment, and isn't meant to be exposed as one.
