@@ -2,8 +2,6 @@
 
 from types import SimpleNamespace
 
-import pytest
-
 from mcp_client import MCPClientManager, _content_to_text, _exposed_name, _mcp_tool_to_anthropic
 
 
@@ -55,8 +53,27 @@ def test_content_to_text_empty_list():
     assert _content_to_text([]) == ""
 
 
-async def test_connect_all_rejects_unsupported_transport():
+async def test_connect_all_records_error_for_unsupported_transport_without_raising():
     manager = MCPClientManager()
 
-    with pytest.raises(ValueError, match="unsupported transport 'websocket'"):
-        await manager.connect_all({"bad_server": {"transport": "websocket", "url": "ws://x"}})
+    errors = await manager.connect_all({"bad_server": {"transport": "websocket", "url": "ws://x"}})
+
+    assert "bad_server" in errors
+    assert "unsupported transport 'websocket'" in errors["bad_server"]
+    assert manager.get_connection_errors() == errors
+    assert manager.get_anthropic_tools() == []
+
+
+async def test_connect_all_keeps_good_servers_when_another_fails():
+    manager = MCPClientManager()
+
+    errors = await manager.connect_all(
+        {
+            "bad_server": {"transport": "websocket", "url": "ws://x"},
+            "also_bad": {"transport": "carrier-pigeon"},
+        }
+    )
+
+    assert set(errors) == {"bad_server", "also_bad"}
+    # Neither failure should have raised or stopped the loop early.
+    assert manager.get_server_tool_counts() == {}

@@ -7,16 +7,28 @@ Anthropic tool format, and routing tool calls to the correct server session.
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import AsyncExitStack
 from typing import Any
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
+from mcp.types import ListToolsResult
 
 from logger import log_mcp_call
 
 DEFAULT_TRANSPORT = "stdio"
+
+# A broken streamable-http server can fail inside its own background
+# request task without that error ever propagating to `session.initialize()`
+# — the read stream just never receives a response, so the await would hang
+# forever with no timeout of its own. Bounding each server's whole connect
+# sequence (transport + initialize + list_tools) turns that into a normal,
+# reported connection failure instead of freezing startup for every server,
+# including ones later in the list that would otherwise never even be tried.
+# Generous enough to cover a cold `npx`/`uv` package download on first launch.
+CONNECT_TIMEOUT_SECONDS = 30
 
 # Tools are exposed to Claude as "mcp__<server>__<tool>", the same namespacing
 # convention Claude Code itself uses for MCP tools. This lets two servers that
@@ -53,52 +65,91 @@ def _content_to_text(content_blocks: list[Any]) -> str:
 
 
 class MCPClientManager:
-    """Owns the lifecycle of every configured MCP server connection."""
+    """Owns the lifecycle of every configured MCP server connection.
+
+    Each server gets its own `AsyncExitStack` (instead of one shared stack for
+    every server) so that one server failing to connect can be torn down and
+    reported on its own, without affecting servers that already connected
+    successfully or ones still to be tried.
+    """
 
     def __init__(self) -> None:
-        self._exit_stack = AsyncExitStack()
+        self._server_stacks: dict[str, AsyncExitStack] = {}
         self._sessions: dict[str, ClientSession] = {}
         # exposed (namespaced) tool name -> (server_name, original mcp tool name)
         self._tool_lookup: dict[str, tuple[str, str]] = {}
         self._anthropic_tools: list[dict[str, Any]] = []
+        self._connection_errors: dict[str, str] = {}
 
-    async def connect_all(self, servers: dict[str, dict]) -> None:
-        """Spawn/connect every server in `servers` (from mcp_config.json) and list its tools.
+    async def _connect_one(
+        self, name: str, server_cfg: dict[str, Any], stack: AsyncExitStack
+    ) -> tuple[ClientSession, ListToolsResult]:
+        """Open the transport, initialize the session, and list tools for one server."""
+        transport = server_cfg.get("transport", DEFAULT_TRANSPORT)
 
-        If any server fails to connect, every connection opened so far in this
-        call is torn down before the exception propagates — otherwise a
-        partial failure would leak already-spawned subprocesses that nothing
-        holds a reference to any more (the caller never gets a manager back
-        to call `aclose()` on).
+        if transport == "stdio":
+            params = StdioServerParameters(
+                command=server_cfg["command"],
+                args=server_cfg.get("args", []),
+                env=server_cfg.get("env"),
+            )
+            read_stream, write_stream = await stack.enter_async_context(stdio_client(params))
+        elif transport == "streamable-http":
+            read_stream, write_stream = await stack.enter_async_context(
+                streamable_http_client(server_cfg["url"])
+            )
+        else:
+            raise ValueError(
+                f"MCP server '{name}' declares unsupported transport '{transport}' "
+                "(expected 'stdio' or 'streamable-http')"
+            )
+
+        session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
+        await session.initialize()
+        tools_result = await session.list_tools()
+        return session, tools_result
+
+    @staticmethod
+    async def _safe_close(stack: AsyncExitStack, name: str) -> None:
+        """Close a server's stack, tolerating the stack's own cleanup blowing up.
+
+        Observed in practice: when the streamable-http transport fails to
+        connect, its background request task's error can surface only when
+        the transport is torn down, and doing so raises out of anyio's task
+        group with a cancel-scope RuntimeError instead of a clean exception —
+        an upstream `mcp`-SDK rough edge, not something callers can prevent.
+        The real failure was already recorded by the caller before this is
+        invoked; a broken cleanup afterward must not also abort the rest of
+        `connect_all`'s loop or the manager's own `aclose()`.
         """
         try:
-            for name, server_cfg in servers.items():
-                transport = server_cfg.get("transport", DEFAULT_TRANSPORT)
+            await stack.aclose()
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except BaseException as exc:
+            print(f"Warning: cleanup for MCP server '{name}' raised {type(exc).__name__} (ignored).")
 
-                if transport == "stdio":
-                    params = StdioServerParameters(
-                        command=server_cfg["command"],
-                        args=server_cfg.get("args", []),
-                        env=server_cfg.get("env"),
-                    )
-                    read_stream, write_stream = await self._exit_stack.enter_async_context(
-                        stdio_client(params)
-                    )
-                elif transport == "streamable-http":
-                    read_stream, write_stream = await self._exit_stack.enter_async_context(
-                        streamable_http_client(server_cfg["url"])
-                    )
-                else:
-                    raise ValueError(
-                        f"MCP server '{name}' declares unsupported transport '{transport}' "
-                        "(expected 'stdio' or 'streamable-http')"
-                    )
+    async def connect_all(self, servers: dict[str, dict]) -> dict[str, str]:
+        """Try to connect every server in `servers` (from mcp_config.json).
 
-                session = await self._exit_stack.enter_async_context(ClientSession(read_stream, write_stream))
-                await session.initialize()
+        A server that fails to connect (bad command, connection refused,
+        times out, unsupported transport, ...) is skipped, not fatal: every
+        other server is still attempted, and the ones that succeed remain
+        usable — the chatbot should not become entirely unusable because one
+        MCP server (e.g. a remote one whose proxy isn't running yet) is
+        unavailable.
 
-                tools_result = await session.list_tools()
+        Returns {server_name: error_message} for servers that failed to
+        connect; empty if every server connected.
+        """
+        for name, server_cfg in servers.items():
+            stack = AsyncExitStack()
+            try:
+                session, tools_result = await asyncio.wait_for(
+                    self._connect_one(name, server_cfg, stack), timeout=CONNECT_TIMEOUT_SECONDS
+                )
                 self._sessions[name] = session
+                self._server_stacks[name] = stack
 
                 for tool in tools_result.tools:
                     exposed_name = _exposed_name(name, tool.name)
@@ -106,9 +157,23 @@ class MCPClientManager:
                     self._anthropic_tools.append(_mcp_tool_to_anthropic(tool, exposed_name, name))
 
                 print(f"Connected to MCP server '{name}' ({len(tools_result.tools)} tools).")
-        except Exception:
-            await self._exit_stack.aclose()
-            raise
+            except (KeyboardInterrupt, SystemExit):
+                raise
+            except BaseException as exc:
+                # Broad on purpose: a broken transport (observed with the
+                # streamable-http one) can surface its real failure wrapped in
+                # a BaseExceptionGroup — which is a BaseException, not an
+                # Exception, so `except Exception` alone would miss it and
+                # let it crash the whole connect_all loop.
+                await self._safe_close(stack, name)
+                if isinstance(exc, TimeoutError):
+                    message = f"Timed out after {CONNECT_TIMEOUT_SECONDS}s trying to connect"
+                else:
+                    message = f"{type(exc).__name__}: {exc}"
+                self._connection_errors[name] = message
+                print(f"Warning: could not connect to MCP server '{name}': {message}")
+
+        return dict(self._connection_errors)
 
     def get_anthropic_tools(self) -> list[dict[str, Any]]:
         """Return every discovered tool in the format expected by the Anthropic `tools` param."""
@@ -120,6 +185,10 @@ class MCPClientManager:
         for server_name, _ in self._tool_lookup.values():
             counts[server_name] = counts.get(server_name, 0) + 1
         return counts
+
+    def get_connection_errors(self) -> dict[str, str]:
+        """Return {server_name: error_message} for servers that failed to connect."""
+        return dict(self._connection_errors)
 
     def resolve_tool_name(self, exposed_name: str) -> tuple[str, str] | None:
         """Map a namespaced exposed name back to (server_name, original_tool_name), if known."""
@@ -151,5 +220,11 @@ class MCPClientManager:
         return result_text, is_error
 
     async def aclose(self) -> None:
-        """Terminate every MCP server subprocess and close its session."""
-        await self._exit_stack.aclose()
+        """Terminate every successfully connected MCP server subprocess/session.
+
+        Uses the same tolerant `_safe_close` as `connect_all`: one server's
+        transport misbehaving on shutdown (the same anyio rough edge) must not
+        stop the others from being closed, or crash the whole process on exit.
+        """
+        for name, stack in self._server_stacks.items():
+            await self._safe_close(stack, name)
