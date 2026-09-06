@@ -1,0 +1,24 @@
+# Streamlit UI theme and server settings for host_mcp_redes.
+#
+# Color choices (HCI rationale, see README "Web UI" section):
+# - Dark base: reduces eye strain for a text-heavy chat/log interface used in
+#   long sessions, and gives tool-call output good contrast without glare.
+# - Indigo primary accent: associated with focus/technology/trust, used only
+#   for interactive elements (buttons, active input, links) so it stays a
+#   clear affordance signal instead of visual noise.
+# - Off-white text (not pure white) on near-black background: softens
+#   contrast to reduce fatigue while staying well above WCAG AA contrast
+#   ratios for body text.
+[theme]
+base = "dark"
+primaryColor = "#6C63FF"
+backgroundColor = "#0E1117"
+secondaryBackgroundColor = "#1C1F26"
+textColor = "#E6E6E6"
+font = "sans serif"
+
+[server]
+# Default Streamlit port (8501). Deliberately left unset here so it always
+# uses Streamlit's default, which never collides with the remote MCP
+# server's Cloud Run proxy (port 8080) — see README "Web UI" section.
+headless = false
