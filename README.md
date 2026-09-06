@@ -72,6 +72,33 @@ You: _
 
 Type `exit`, `quit`, `salir`, or press Ctrl+C/Ctrl+D to end the session.
 
+### If a server fails to connect
+
+Connecting to every server in `mcp_config.json` is best-effort, not
+all-or-nothing: if one fails (wrong command, a remote server whose proxy
+isn't running, a timeout, ...), the host prints a warning naming it and the
+reason, then continues with whatever did connect — Claude just won't have
+that server's tools this session. It does not block startup or make the rest
+of the chatbot unusable:
+
+```
+Connected to MCP server 'filesystem' (14 tools).
+Connected to MCP server 'git' (12 tools).
+Connected to MCP server 'f1_strategy' (9 tools).
+Warning: could not connect to MCP server 'text_conversion': ...
+
+1 of 4 MCP server(s) failed to connect and will be unavailable this session:
+  - text_conversion: ...
+Continuing with the servers that did connect.
+
+MCP chatbot host ready. Type 'exit' to quit.
+```
+
+Each server also gets a bounded connection attempt (30s) rather than an
+unbounded wait, since some transports (observed with `streamable-http`
+against an unreachable server) can otherwise hang indefinitely instead of
+failing fast.
+
 ## Web UI (Streamlit)
 
 The same host is also available as a browser chat interface, built with
@@ -105,14 +132,16 @@ if you ever need to change either one, pass `--server.port <port>` to
   (both still work exactly as before — the Streamlit process's own terminal
   still prints the console log, and `logs/mcp_interactions.jsonl` still gets
   every entry).
-- **Sidebar**: which MCP servers are connected and how many tools each
-  exposes (situational awareness — you can tell at a glance if, say, the
-  remote server's proxy isn't running), the active model, and a "Clear
-  conversation" button that resets both the visible chat and Claude's actual
-  memory of the conversation.
-- **Errors surfaced, not crashed**: if a server fails to connect (e.g. the
-  Cloud Run proxy isn't running, or `ANTHROPIC_API_KEY` is missing), the UI
-  shows a clear message instead of a raw traceback.
+- **Sidebar**: which MCP servers connected and how many tools each exposes,
+  the active model, and a "Clear conversation" button that resets both the
+  visible chat and Claude's actual memory of the conversation.
+- **Unavailable servers, not a blocked app**: if a server fails to connect
+  (e.g. the remote server's Cloud Run proxy isn't running), it shows up under
+  its own "Unavailable servers" section in the sidebar (🔴, with the error in
+  a "Why?" expander) instead of preventing the rest of the chatbot from being
+  used — the same best-effort connection behavior as the console app. Only a
+  failure that leaves no usable chatbot at all (e.g. `ANTHROPIC_API_KEY`
+  missing from `.env`) shows a full-page error instead.
 
 ### HCI design rationale
 
