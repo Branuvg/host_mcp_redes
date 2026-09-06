@@ -2,7 +2,9 @@
 
 from types import SimpleNamespace
 
-from mcp_client import _content_to_text, _exposed_name, _mcp_tool_to_anthropic
+import pytest
+
+from mcp_client import MCPClientManager, _content_to_text, _exposed_name, _mcp_tool_to_anthropic
 
 
 def test_exposed_name_namespaces_by_server():
@@ -51,3 +53,10 @@ def test_content_to_text_flags_unsupported_blocks():
 
 def test_content_to_text_empty_list():
     assert _content_to_text([]) == ""
+
+
+async def test_connect_all_rejects_unsupported_transport():
+    manager = MCPClientManager()
+
+    with pytest.raises(ValueError, match="unsupported transport 'websocket'"):
+        await manager.connect_all({"bad_server": {"transport": "websocket", "url": "ws://x"}})

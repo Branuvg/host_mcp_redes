@@ -7,6 +7,18 @@
     "git": {
       "command": "uvx",
       "args": ["mcp-server-git", "--repository", "${WORKSPACE_DIR}"]
+    },
+    "f1_strategy": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--project", "../mcp_f1_strategy",
+        "python", "../mcp_f1_strategy/src/server.py"
+      ]
+    },
+    "text_conversion": {
+      "transport": "streamable-http",
+      "url": "http://127.0.0.1:8080/mcp"
     }
   }
 }

@@ -60,7 +60,9 @@ On startup the host prints which MCP servers it connected to and how many tools 
 
 ```
 Connected to MCP server 'filesystem' (14 tools).
-Connected to MCP server 'git' (11 tools).
+Connected to MCP server 'git' (12 tools).
+Connected to MCP server 'f1_strategy' (9 tools).
+Connected to MCP server 'text_conversion' (6 tools).
 
 MCP chatbot host ready. Type 'exit' to quit.
 
@@ -83,18 +85,32 @@ Servers are declared the same way Claude Desktop does it:
     "git": {
       "command": "uvx",
       "args": ["mcp-server-git", "--repository", "${WORKSPACE_DIR}"]
+    },
+    "text_conversion": {
+      "transport": "streamable-http",
+      "url": "http://127.0.0.1:8080/mcp"
     }
   }
 }
 ```
 
-To add a new server (your own, a classmate's, or a remote one), add a new entry under `mcpServers` — no Python changes needed. Each entry needs:
+Two transports are supported, selected per-server by the `transport` field
+(`stdio` is the default when it's omitted, for backward compatibility with
+existing entries):
 
-- `command`: the executable to run (`npx`, `uvx`, `python`, a full path, etc.)
-- `args`: its command-line arguments
-- `env` (optional): extra environment variables for the subprocess
+- **`stdio`** (local servers, spawned as a subprocess): `command`, `args`,
+  optional `env`.
+- **`streamable-http`** (remote servers, reached over HTTP): `url` — the
+  server's MCP endpoint. This is how the remote `remote_mcp_convertion`
+  server (project item 7) is consumed: run
+  `gcloud run services proxy remote-mcp-convertion --region=us-central1`
+  in a separate terminal first, which exposes the authenticated Cloud Run
+  service locally at `http://127.0.0.1:8080/mcp`.
 
-`args` may use two placeholders that the host substitutes with absolute paths before spawning the process:
+Adding a new server means adding a new entry under `mcpServers` — no Python
+changes needed for either transport.
+
+`args` (for `stdio` servers) may use two placeholders that the host substitutes with absolute paths before spawning the process:
 
 - `${WORKSPACE_DIR}` → `<project_root>/workspace` (the sandboxed directory used for the filesystem/git demo)
 - `${PROJECT_ROOT}` → the repository root
@@ -120,6 +136,21 @@ cd workspace
 git log --oneline
 cat README.md
 ```
+
+## Demo scenario: remote MCP server (`text_conversion`)
+
+With the Cloud Run proxy running (see above) and `text_conversion` present in
+`mcp_config.json`, try:
+
+```
+You: Encode the text "Redes CC3067" to Morse code using your tools, then
+     decode it back to confirm it round-trips correctly.
+```
+
+Claude calls `encode_to_morse` and `decode_from_morse` on the remote server —
+the request/response round-trips over HTTPS to Cloud Run (via the local
+authenticated proxy) instead of a local subprocess, but shows up in the
+console/JSONL logs exactly like any other MCP server call.
 
 ## Logging
 
@@ -156,5 +187,6 @@ uv run pytest
 
 ## Notes on scope
 
-- Item 5 of the project (a non-trivial custom local MCP server, `mcp_f1_strategy`) lives in a separate repository and will be wired in here purely by adding an entry to `mcp_config.json` once it exists — no changes to this host's code are expected.
-- Classmates' MCP servers (project part 6) and the remote MCP server (part 7) are added the same way.
+- Item 5 of the project (a non-trivial custom local MCP server, `mcp_f1_strategy`) lives in a separate repository and is wired in here purely by an entry in `mcp_config.json` — no host code changes needed, since it uses the same `stdio` transport as the official servers.
+- Classmates' MCP servers (project part 6) are added the same way, as more `stdio` entries.
+- The remote MCP server (part 7, `remote_mcp_convertion`) uses the `streamable-http` transport instead, which required adding transport branching to `mcp_client.py` (see "Configuring MCP servers" above) — `stdio`-only assumptions don't carry over to a server that isn't a local subprocess.

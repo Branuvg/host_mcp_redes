@@ -1,8 +1,8 @@
 """Connection management for MCP servers declared in mcp_config.json.
 
-Handles spawning each server over the stdio transport, listing its tools,
-converting them to the Anthropic tool format, and routing tool calls to the
-correct server session.
+Handles spawning each server over its configured transport (local `stdio` or
+remote `streamable-http`), listing its tools, converting them to the
+Anthropic tool format, and routing tool calls to the correct server session.
 """
 
 from __future__ import annotations
@@ -12,8 +12,11 @@ from typing import Any
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from mcp.client.streamable_http import streamable_http_client
 
 from logger import log_mcp_call
+
+DEFAULT_TRANSPORT = "stdio"
 
 # Tools are exposed to Claude as "mcp__<server>__<tool>", the same namespacing
 # convention Claude Code itself uses for MCP tools. This lets two servers that
@@ -60,14 +63,29 @@ class MCPClientManager:
         self._anthropic_tools: list[dict[str, Any]] = []
 
     async def connect_all(self, servers: dict[str, dict]) -> None:
-        """Spawn every server in `servers` (from mcp_config.json) and list its tools."""
+        """Spawn/connect every server in `servers` (from mcp_config.json) and list its tools."""
         for name, server_cfg in servers.items():
-            params = StdioServerParameters(
-                command=server_cfg["command"],
-                args=server_cfg.get("args", []),
-                env=server_cfg.get("env"),
-            )
-            read_stream, write_stream = await self._exit_stack.enter_async_context(stdio_client(params))
+            transport = server_cfg.get("transport", DEFAULT_TRANSPORT)
+
+            if transport == "stdio":
+                params = StdioServerParameters(
+                    command=server_cfg["command"],
+                    args=server_cfg.get("args", []),
+                    env=server_cfg.get("env"),
+                )
+                read_stream, write_stream = await self._exit_stack.enter_async_context(
+                    stdio_client(params)
+                )
+            elif transport == "streamable-http":
+                read_stream, write_stream = await self._exit_stack.enter_async_context(
+                    streamable_http_client(server_cfg["url"])
+                )
+            else:
+                raise ValueError(
+                    f"MCP server '{name}' declares unsupported transport '{transport}' "
+                    "(expected 'stdio' or 'streamable-http')"
+                )
+
             session = await self._exit_stack.enter_async_context(ClientSession(read_stream, write_stream))
             await session.initialize()
 
