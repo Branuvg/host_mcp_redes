@@ -63,45 +63,67 @@ class MCPClientManager:
         self._anthropic_tools: list[dict[str, Any]] = []
 
     async def connect_all(self, servers: dict[str, dict]) -> None:
-        """Spawn/connect every server in `servers` (from mcp_config.json) and list its tools."""
-        for name, server_cfg in servers.items():
-            transport = server_cfg.get("transport", DEFAULT_TRANSPORT)
+        """Spawn/connect every server in `servers` (from mcp_config.json) and list its tools.
 
-            if transport == "stdio":
-                params = StdioServerParameters(
-                    command=server_cfg["command"],
-                    args=server_cfg.get("args", []),
-                    env=server_cfg.get("env"),
-                )
-                read_stream, write_stream = await self._exit_stack.enter_async_context(
-                    stdio_client(params)
-                )
-            elif transport == "streamable-http":
-                read_stream, write_stream = await self._exit_stack.enter_async_context(
-                    streamable_http_client(server_cfg["url"])
-                )
-            else:
-                raise ValueError(
-                    f"MCP server '{name}' declares unsupported transport '{transport}' "
-                    "(expected 'stdio' or 'streamable-http')"
-                )
+        If any server fails to connect, every connection opened so far in this
+        call is torn down before the exception propagates — otherwise a
+        partial failure would leak already-spawned subprocesses that nothing
+        holds a reference to any more (the caller never gets a manager back
+        to call `aclose()` on).
+        """
+        try:
+            for name, server_cfg in servers.items():
+                transport = server_cfg.get("transport", DEFAULT_TRANSPORT)
 
-            session = await self._exit_stack.enter_async_context(ClientSession(read_stream, write_stream))
-            await session.initialize()
+                if transport == "stdio":
+                    params = StdioServerParameters(
+                        command=server_cfg["command"],
+                        args=server_cfg.get("args", []),
+                        env=server_cfg.get("env"),
+                    )
+                    read_stream, write_stream = await self._exit_stack.enter_async_context(
+                        stdio_client(params)
+                    )
+                elif transport == "streamable-http":
+                    read_stream, write_stream = await self._exit_stack.enter_async_context(
+                        streamable_http_client(server_cfg["url"])
+                    )
+                else:
+                    raise ValueError(
+                        f"MCP server '{name}' declares unsupported transport '{transport}' "
+                        "(expected 'stdio' or 'streamable-http')"
+                    )
 
-            tools_result = await session.list_tools()
-            self._sessions[name] = session
+                session = await self._exit_stack.enter_async_context(ClientSession(read_stream, write_stream))
+                await session.initialize()
 
-            for tool in tools_result.tools:
-                exposed_name = _exposed_name(name, tool.name)
-                self._tool_lookup[exposed_name] = (name, tool.name)
-                self._anthropic_tools.append(_mcp_tool_to_anthropic(tool, exposed_name, name))
+                tools_result = await session.list_tools()
+                self._sessions[name] = session
 
-            print(f"Connected to MCP server '{name}' ({len(tools_result.tools)} tools).")
+                for tool in tools_result.tools:
+                    exposed_name = _exposed_name(name, tool.name)
+                    self._tool_lookup[exposed_name] = (name, tool.name)
+                    self._anthropic_tools.append(_mcp_tool_to_anthropic(tool, exposed_name, name))
+
+                print(f"Connected to MCP server '{name}' ({len(tools_result.tools)} tools).")
+        except Exception:
+            await self._exit_stack.aclose()
+            raise
 
     def get_anthropic_tools(self) -> list[dict[str, Any]]:
         """Return every discovered tool in the format expected by the Anthropic `tools` param."""
         return self._anthropic_tools
+
+    def get_server_tool_counts(self) -> dict[str, int]:
+        """Return {server_name: tool_count}, in connection order — for status displays."""
+        counts: dict[str, int] = {}
+        for server_name, _ in self._tool_lookup.values():
+            counts[server_name] = counts.get(server_name, 0) + 1
+        return counts
+
+    def resolve_tool_name(self, exposed_name: str) -> tuple[str, str] | None:
+        """Map a namespaced exposed name back to (server_name, original_tool_name), if known."""
+        return self._tool_lookup.get(exposed_name)
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> tuple[str, bool]:
         """Invoke `name` (the namespaced exposed name) on its owning MCP server.
