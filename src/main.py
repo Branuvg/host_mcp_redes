@@ -25,7 +25,15 @@ async def main() -> None:
     config = load_config()
 
     manager = MCPClientManager()
-    await manager.connect_all(config.mcp_servers)
+    errors = await manager.connect_all(config.mcp_servers)
+    if errors:
+        print(
+            f"\n{len(errors)} of {len(config.mcp_servers)} MCP server(s) failed to connect "
+            "and will be unavailable this session:"
+        )
+        for server_name, message in errors.items():
+            print(f"  - {server_name}: {message}")
+        print("Continuing with the servers that did connect.\n")
 
     llm = LLMClient(
         api_key=config.api_key,
