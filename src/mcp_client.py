@@ -92,7 +92,6 @@ class MCPClientManager:
                 command=server_cfg["command"],
                 args=server_cfg.get("args", []),
                 env=server_cfg.get("env"),
-                cwd=server_cfg.get("cwd"),
             )
             read_stream, write_stream = await stack.enter_async_context(stdio_client(params))
         elif transport == "streamable-http":

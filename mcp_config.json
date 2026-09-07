@@ -22,8 +22,7 @@
         "run",
         "--project", "../construction-supervision-mcp",
         "python", "-m", "construction_supervision_mcp"
-      ],
-      "cwd": "${PROJECT_ROOT}/../construction-supervision-mcp"
+      ]
     },
     "text_conversion": {
       "transport": "streamable-http",

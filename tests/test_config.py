@@ -39,27 +39,3 @@ def test_load_mcp_servers_leaves_plain_args_untouched(tmp_path):
     servers = load_mcp_servers(config_file)
 
     assert servers["git"]["args"] == ["mcp-server-git"]
-
-
-def test_load_mcp_servers_substitutes_placeholders_in_cwd(tmp_path):
-    config_file = tmp_path / "mcp_config.json"
-    config_file.write_text(
-        json.dumps(
-            {
-                "mcpServers": {
-                    "construction_supervision": {
-                        "command": "uv",
-                        "args": ["run", "python", "-m", "construction_supervision_mcp"],
-                        "cwd": "${PROJECT_ROOT}/../construction-supervision-mcp",
-                    }
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    servers = load_mcp_servers(config_file)
-
-    cwd = servers["construction_supervision"]["cwd"]
-    assert "${PROJECT_ROOT}" not in cwd
-    assert cwd.endswith("construction-supervision-mcp")

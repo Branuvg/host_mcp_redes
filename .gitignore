@@ -223,3 +223,7 @@ workspace/*
 !workspace/.gitkeep
 
 instructions
+
+# MCP servers running without their own cwd isolation (see the "in-host"
+# branch) write their local storage straight into this root.
+project_progress.db
