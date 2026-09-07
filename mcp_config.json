@@ -16,6 +16,15 @@
         "python", "../mcp_f1_strategy/src/server.py"
       ]
     },
+    "construction_supervision": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--project", "../construction-supervision-mcp",
+        "python", "-m", "construction_supervision_mcp"
+      ],
+      "cwd": "${PROJECT_ROOT}/../construction-supervision-mcp"
+    },
     "text_conversion": {
       "transport": "streamable-http",
       "url": "http://127.0.0.1:8080/mcp"

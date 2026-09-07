@@ -18,7 +18,8 @@ DEFAULT_MODEL = "claude-haiku-4-5-20251001"
 
 # Tokens in mcp_config.json that get substituted with absolute paths before
 # a server subprocess is spawned. Lets mcp_config.json stay portable across
-# machines instead of hardcoding an absolute path.
+# machines instead of hardcoding an absolute path. ${PROJECT_ROOT}/../<repo>
+# covers any sibling MCP server repo without needing a dedicated token here.
 PATH_PLACEHOLDERS = {
     "${WORKSPACE_DIR}": str(WORKSPACE_DIR),
     "${PROJECT_ROOT}": str(PROJECT_ROOT),
@@ -44,9 +45,9 @@ def _substitute_placeholders(value: str) -> str:
 def load_mcp_servers(config_path: Path = MCP_CONFIG_PATH) -> dict[str, dict]:
     """Load the `mcpServers` section of mcp_config.json.
 
-    Each server entry's `args` are scanned for path placeholders (e.g.
-    ${WORKSPACE_DIR}) so new servers can be added to the JSON file without
-    touching this module.
+    Each server entry's `args` and `cwd` are scanned for path placeholders
+    (e.g. ${WORKSPACE_DIR}) so new servers can be added to the JSON file
+    without touching this module.
     """
     with open(config_path, encoding="utf-8") as f:
         data = json.load(f)
@@ -54,6 +55,8 @@ def load_mcp_servers(config_path: Path = MCP_CONFIG_PATH) -> dict[str, dict]:
     servers = data.get("mcpServers", {})
     for server_cfg in servers.values():
         server_cfg["args"] = [_substitute_placeholders(arg) for arg in server_cfg.get("args", [])]
+        if "cwd" in server_cfg:
+            server_cfg["cwd"] = _substitute_placeholders(server_cfg["cwd"])
     return servers
 
 
