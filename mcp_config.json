@@ -25,6 +25,14 @@
       ],
       "cwd": "${PROJECT_ROOT}/../construction-supervision-mcp"
     },
+    "skincare": {
+      "command": "uv",
+      "args": ["run", "--directory", "../skincare-mcp-server", "python", "server.py"]
+    },
+    "dna_species_id": {
+      "command": "../mcp-server-dna-species-id/.venv/Scripts/python.exe",
+      "args": ["../mcp-server-dna-species-id/server.py"]
+    },
     "text_conversion": {
       "transport": "streamable-http",
       "url": "http://127.0.0.1:8080/mcp"

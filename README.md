@@ -216,40 +216,9 @@ changes needed for either transport.
 
 Every tool the host discovers is exposed to Claude as `mcp__<server>__<tool>` (e.g. `mcp__git__git_commit`) — the same namespacing convention Claude Code itself uses. This means two servers can safely expose identically-named tools (e.g. two `mcp-server-git` instances pointed at different repositories) without colliding, since the Anthropic API requires every tool name to be unique. This also shows up in the console/JSONL logs, which record the server and the tool's original (non-namespaced) name.
 
-## Demo scenario: Filesystem + Git MCP servers
-
 The `workspace/` directory is the sandbox: it's the only path the Filesystem MCP server is allowed to touch, and the only repository the Git MCP server is allowed to operate on (`--repository` above; without it, `mcp-server-git` places no restriction on `repo_path` at all). The host also automatically runs `git init` inside `workspace/` on first launch — the official `mcp-server-git` has no `git_init` tool, every one of its tools requires an already-existing repository, so this one-time bootstrap plays the same role as creating the directory itself.
 
-With the chatbot running, try:
-
-```
-You: Create a file named README.md inside the workspace with a one-line description
-     of this project, then stage it and commit it to the git repository with the
-     message "Add README".
-```
-
-Claude will chain multiple tool calls across both servers — `write_file` (filesystem), then `git_add` and `git_commit` (git) — using the `repo_path`/`path` arguments it infers from the conversation. Each call is printed to the console and appended to `logs/mcp_interactions.jsonl`. You can verify the result directly:
-
-```bash
-cd workspace
-git log --oneline
-cat README.md
-```
-
-## Demo scenario: remote MCP server (`text_conversion`)
-
-With the Cloud Run proxy running (see above) and `text_conversion` present in
-`mcp_config.json`, try:
-
-```
-You: Encode the text "Redes CC3067" to Morse code using your tools, then
-     decode it back to confirm it round-trips correctly.
-```
-
-Claude calls `encode_to_morse` and `decode_from_morse` on the remote server —
-the request/response round-trips over HTTPS to Cloud Run (via the local
-authenticated proxy) instead of a local subprocess, but shows up in the
-console/JSONL logs exactly like any other MCP server call.
+See `prompts-todos-los-mcps.md` for example prompts to try against every MCP server this host connects to, including filesystem/git and the remote `text_conversion` server.
 
 ## Logging
 
