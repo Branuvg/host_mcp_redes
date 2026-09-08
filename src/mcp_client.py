@@ -3,22 +3,22 @@
 Handles spawning each server over its configured transport (local `stdio` or
 remote `streamable-http`), listing its tools, converting them to the
 Anthropic tool format, and routing tool calls to the correct server session.
+
+Speaks JSON-RPC 2.0 directly via `jsonrpc_client.py` — no `mcp` SDK involved
+(see that module's docstring for why, and for the wire-level details).
 """
 
 from __future__ import annotations
 
 import asyncio
-from contextlib import AsyncExitStack
 from typing import Any
 
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
-from mcp.client.streamable_http import streamable_http_client
-from mcp.types import ListToolsResult
-
+import jsonrpc_client
+from jsonrpc_client import HttpSession, MCPProtocolError, Session, StdioSession
 from logger import log_mcp_call
 
 DEFAULT_TRANSPORT = "stdio"
+CLIENT_NAME = "host_mcp_redes"
 
 # A broken streamable-http server can fail inside its own background
 # request task without that error ever propagating to `session.initialize()`
@@ -43,94 +43,75 @@ def _exposed_name(server_name: str, tool_name: str) -> str:
     return f"mcp{NAME_SEPARATOR}{server_name}{NAME_SEPARATOR}{tool_name}"
 
 
-def _mcp_tool_to_anthropic(tool: Any, exposed_name: str, server_name: str) -> dict[str, Any]:
-    """Convert an mcp.types.Tool into the tool schema expected by the Anthropic API."""
-    description = tool.description or ""
+def _mcp_tool_to_anthropic(tool: dict[str, Any], exposed_name: str, server_name: str) -> dict[str, Any]:
+    """Convert a raw MCP `tools/list` tool entry into the tool schema expected
+    by the Anthropic API. `tool` is a plain dict straight off the wire:
+    `{"name": ..., "description": ..., "inputSchema": {...}}`.
+    """
+    description = tool.get("description") or ""
     return {
         "name": exposed_name,
         "description": f"{description} (MCP server: {server_name})".strip(),
-        "input_schema": tool.input_schema,
+        "input_schema": tool.get("inputSchema", {}),
     }
 
 
-def _content_to_text(content_blocks: list[Any]) -> str:
-    """Flatten MCP tool result content blocks into a single text string for Claude."""
+def _content_to_text(content_blocks: list[dict[str, Any]]) -> str:
+    """Flatten MCP tool result content blocks into a single text string for
+    Claude. Each block is a plain dict, e.g. `{"type": "text", "text": "..."}`.
+    """
     parts = []
     for block in content_blocks:
-        if getattr(block, "type", None) == "text":
-            parts.append(block.text)
+        if block.get("type") == "text":
+            parts.append(block.get("text", ""))
         else:
-            parts.append(f"[unsupported content type: {getattr(block, 'type', 'unknown')}]")
+            parts.append(f"[unsupported content type: {block.get('type', 'unknown')}]")
     return "\n".join(parts) if parts else ""
 
 
 class MCPClientManager:
     """Owns the lifecycle of every configured MCP server connection.
 
-    Each server gets its own `AsyncExitStack` (instead of one shared stack for
-    every server) so that one server failing to connect can be torn down and
-    reported on its own, without affecting servers that already connected
-    successfully or ones still to be tried.
+    Each server's session is independent, so one server failing to connect
+    can be torn down and reported on its own, without affecting servers that
+    already connected successfully or ones still to be tried.
     """
 
     def __init__(self) -> None:
-        self._server_stacks: dict[str, AsyncExitStack] = {}
-        self._sessions: dict[str, ClientSession] = {}
+        self._sessions: dict[str, Session] = {}
         # exposed (namespaced) tool name -> (server_name, original mcp tool name)
         self._tool_lookup: dict[str, tuple[str, str]] = {}
         self._anthropic_tools: list[dict[str, Any]] = []
         self._connection_errors: dict[str, str] = {}
 
-    async def _connect_one(
-        self, name: str, server_cfg: dict[str, Any], stack: AsyncExitStack
-    ) -> tuple[ClientSession, ListToolsResult]:
+    async def _connect_one(self, name: str, server_cfg: dict[str, Any]) -> tuple[Session, list[dict[str, Any]]]:
         """Open the transport, initialize the session, and list tools for one server."""
         transport = server_cfg.get("transport", DEFAULT_TRANSPORT)
 
         if transport == "stdio":
-            params = StdioServerParameters(
+            session: Session = await StdioSession.start(
                 command=server_cfg["command"],
                 args=server_cfg.get("args", []),
                 env=server_cfg.get("env"),
                 cwd=server_cfg.get("cwd"),
             )
-            read_stream, write_stream = await stack.enter_async_context(stdio_client(params))
         elif transport == "streamable-http":
-            read_stream, write_stream = await stack.enter_async_context(
-                streamable_http_client(server_cfg["url"])
-            )
+            session = HttpSession(server_cfg["url"])
         else:
             raise ValueError(
                 f"MCP server '{name}' declares unsupported transport '{transport}' "
                 "(expected 'stdio' or 'streamable-http')"
             )
 
-        session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
-        await session.initialize()
-        tools_result = await session.list_tools()
-        return session, tools_result
-
-    @staticmethod
-    async def _safe_close(stack: AsyncExitStack, name: str) -> None:
-        """Close a server's stack, tolerating the stack's own cleanup blowing up.
-
-        Observed in practice: when the streamable-http transport fails to
-        connect, its background request task's error can surface only when
-        the transport is torn down, and doing so raises out of anyio's task
-        group with a cancel-scope RuntimeError instead of a clean exception —
-        an upstream `mcp`-SDK rough edge, not something callers can prevent.
-        The real failure was already recorded by the caller before this is
-        invoked; a broken cleanup afterward must not also abort the rest of
-        `connect_all`'s loop or the manager's own `aclose()`.
-        """
         try:
-            await stack.aclose()
-        except (KeyboardInterrupt, SystemExit):
+            await jsonrpc_client.initialize_session(session, CLIENT_NAME)
+            tools = await jsonrpc_client.list_tools(session)
+        except BaseException:
+            await session.close()
             raise
-        except BaseException as exc:
-            print(f"Warning: cleanup for MCP server '{name}' raised {type(exc).__name__} (ignored).")
+        return session, tools
 
-    async def connect_all(self, servers: dict[str, dict]) -> dict[str, str]:
+    async def connect_all(self, servers: dict[str, dict[str, Any]]) -> dict[str, str]:
         """Try to connect every server in `servers` (from mcp_config.json).
 
         A server that fails to connect (bad command, connection refused,
@@ -144,30 +125,22 @@ class MCPClientManager:
         connect; empty if every server connected.
         """
         for name, server_cfg in servers.items():
-            stack = AsyncExitStack()
             try:
-                session, tools_result = await asyncio.wait_for(
-                    self._connect_one(name, server_cfg, stack), timeout=CONNECT_TIMEOUT_SECONDS
+                session, tools = await asyncio.wait_for(
+                    self._connect_one(name, server_cfg), timeout=CONNECT_TIMEOUT_SECONDS
                 )
                 self._sessions[name] = session
-                self._server_stacks[name] = stack
 
-                for tool in tools_result.tools:
-                    exposed_name = _exposed_name(name, tool.name)
-                    self._tool_lookup[exposed_name] = (name, tool.name)
+                for tool in tools:
+                    exposed_name = _exposed_name(name, tool["name"])
+                    self._tool_lookup[exposed_name] = (name, tool["name"])
                     self._anthropic_tools.append(_mcp_tool_to_anthropic(tool, exposed_name, name))
 
-                print(f"Connected to MCP server '{name}' ({len(tools_result.tools)} tools).")
+                print(f"Connected to MCP server '{name}' ({len(tools)} tools).")
             except (KeyboardInterrupt, SystemExit):
                 raise
             except BaseException as exc:
-                # Broad on purpose: a broken transport (observed with the
-                # streamable-http one) can surface its real failure wrapped in
-                # a BaseExceptionGroup — which is a BaseException, not an
-                # Exception, so `except Exception` alone would miss it and
-                # let it crash the whole connect_all loop.
-                await self._safe_close(stack, name)
-                if isinstance(exc, TimeoutError):
+                if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
                     message = f"Timed out after {CONNECT_TIMEOUT_SECONDS}s trying to connect"
                 else:
                     message = f"{type(exc).__name__}: {exc}"
@@ -208,9 +181,16 @@ class MCPClientManager:
 
         server_name, mcp_tool_name = entry
         session = self._sessions[server_name]
-        result = await session.call_tool(mcp_tool_name, arguments)
-        result_text = _content_to_text(result.content)
-        is_error = bool(result.is_error)
+        try:
+            result = await jsonrpc_client.call_tool(session, mcp_tool_name, arguments)
+        except MCPProtocolError as exc:
+            log_mcp_call(
+                server=server_name, tool=mcp_tool_name, request=arguments, response={"error": str(exc)}
+            )
+            return str(exc), True
+
+        result_text = _content_to_text(result.get("content", []))
+        is_error = bool(result.get("isError"))
 
         log_mcp_call(
             server=server_name,
@@ -221,11 +201,11 @@ class MCPClientManager:
         return result_text, is_error
 
     async def aclose(self) -> None:
-        """Terminate every successfully connected MCP server subprocess/session.
-
-        Uses the same tolerant `_safe_close` as `connect_all`: one server's
-        transport misbehaving on shutdown (the same anyio rough edge) must not
-        stop the others from being closed, or crash the whole process on exit.
-        """
-        for name, stack in self._server_stacks.items():
-            await self._safe_close(stack, name)
+        """Terminate every successfully connected MCP server subprocess/session."""
+        for name, session in self._sessions.items():
+            try:
+                await session.close()
+            except (KeyboardInterrupt, SystemExit):
+                raise
+            except BaseException as exc:
+                print(f"Warning: cleanup for MCP server '{name}' raised {type(exc).__name__} (ignored).")

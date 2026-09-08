@@ -14,7 +14,7 @@ The host:
 4. When Claude responds with a `tool_use` block, the host looks up which MCP server owns that tool, calls it (`call_tool`), and feeds the result back to Claude as a `tool_result` — repeating until Claude produces a final text answer.
 5. Every tool call is logged to the console and appended to `logs/mcp_interactions.jsonl`.
 
-No JSON-RPC is implemented by hand: all MCP wire communication goes through the official `mcp` Python SDK.
+The host speaks JSON-RPC 2.0 directly (`src/jsonrpc_client.py`) — no `mcp` SDK involved. It implements the MCP lifecycle (`initialize`, `notifications/initialized`, `tools/list`, `tools/call`) by hand over both transports it supports: newline-delimited JSON-RPC over a subprocess's stdin/stdout for `stdio` servers, and JSON-RPC over HTTP POST/DELETE (with SSE-framed responses and `Mcp-Session-Id` session tracking) for `streamable-http` servers.
 
 ## Features implemented
 
@@ -49,7 +49,7 @@ cp .env.example .env
 # then edit .env and set ANTHROPIC_API_KEY=sk-ant-...
 ```
 
-`uv sync` installs everything declared in `pyproject.toml` (`anthropic`, `mcp`, `python-dotenv`, plus dev dependencies). The Filesystem and Git MCP servers themselves are **not** Python/Node dependencies you install manually — they're launched on demand via `npx` and `uvx` the first time the host runs (see `mcp_config.json`), and `uv`/`npx` will download them automatically.
+`uv sync` installs everything declared in `pyproject.toml` (`anthropic`, `httpx`, `python-dotenv`, plus dev dependencies — no MCP SDK; the protocol layer is hand-written, see `src/jsonrpc_client.py`). The Filesystem and Git MCP servers themselves are **not** Python/Node dependencies you install manually — they're launched on demand via `npx` and `uvx` the first time the host runs (see `mcp_config.json`), and `uv`/`npx` will download them automatically.
 
 ## Running the chatbot
 
@@ -238,6 +238,7 @@ host_mcp_redes/
 │   ├── streamlit_app.py   # entry point: Streamlit web chat UI
 │   ├── llm_client.py      # Anthropic API wrapper (messages, tool_use, tool_result)
 │   ├── mcp_client.py      # MCP server connections, tool discovery, tool invocation
+│   ├── jsonrpc_client.py  # hand-rolled JSON-RPC 2.0 client (stdio + streamable-http, no SDK)
 │   ├── config.py          # .env / mcp_config.json loading
 │   └── logger.py          # console + JSONL logging
 ├── tests/                 # pytest unit tests for the pure-logic pieces

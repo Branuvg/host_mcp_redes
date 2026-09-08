@@ -1,6 +1,8 @@
-"""Tests for MCP <-> Anthropic tool/content conversion helpers."""
+"""Tests for MCP <-> Anthropic tool/content conversion helpers.
 
-from types import SimpleNamespace
+Uses plain dicts (the shape raw JSON-RPC `tools/list`/`tools/call` results
+actually come back as — see `jsonrpc_client.py`), not `mcp` SDK types.
+"""
 
 from mcp_client import MCPClientManager, _content_to_text, _exposed_name, _mcp_tool_to_anthropic
 
@@ -10,11 +12,11 @@ def test_exposed_name_namespaces_by_server():
 
 
 def test_mcp_tool_to_anthropic_maps_fields():
-    tool = SimpleNamespace(
-        name="write_file",
-        description="Write a file to disk",
-        input_schema={"type": "object", "properties": {"path": {"type": "string"}}},
-    )
+    tool = {
+        "name": "write_file",
+        "description": "Write a file to disk",
+        "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}},
+    }
 
     result = _mcp_tool_to_anthropic(tool, "mcp__filesystem__write_file", "filesystem")
 
@@ -26,7 +28,7 @@ def test_mcp_tool_to_anthropic_maps_fields():
 
 
 def test_mcp_tool_to_anthropic_handles_missing_description():
-    tool = SimpleNamespace(name="noop", description=None, input_schema={})
+    tool = {"name": "noop", "description": None, "inputSchema": {}}
 
     result = _mcp_tool_to_anthropic(tool, "mcp__git__noop", "git")
 
@@ -38,13 +40,13 @@ def test_two_servers_with_same_tool_name_get_distinct_exposed_names():
 
 
 def test_content_to_text_joins_text_blocks():
-    blocks = [SimpleNamespace(type="text", text="hello"), SimpleNamespace(type="text", text="world")]
+    blocks = [{"type": "text", "text": "hello"}, {"type": "text", "text": "world"}]
 
     assert _content_to_text(blocks) == "hello\nworld"
 
 
 def test_content_to_text_flags_unsupported_blocks():
-    blocks = [SimpleNamespace(type="image")]
+    blocks = [{"type": "image"}]
 
     assert "unsupported content type" in _content_to_text(blocks)
 
